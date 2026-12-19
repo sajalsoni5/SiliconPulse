@@ -24,7 +24,7 @@ struct UptimeProvider: TimelineProvider {
 @main
 struct SiliconPulseWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "MacPerformance.Uptime", provider: UptimeProvider()) { entry in
+        StaticConfiguration(kind: "SiliconPulse.Uptime", provider: UptimeProvider()) { entry in
             UptimeView(startedAt: entry.startedAt)
                 .containerBackground(.fill.tertiary, for: .widget)
         }

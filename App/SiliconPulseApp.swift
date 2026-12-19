@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 import AppKit
 
@@ -19,13 +20,13 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
 
     private lazy var status: NSStatusItem = {
         // Give AppKit a starting position, leaving saved user placement intact.
-        let name = "PerformanceMonitor"
+        let name = "SiliconPulse"
         UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position " + name: 320.0])
         let item = NSStatusBar.system.statusItem(withLength: Layout.width + 12)
         item.autosaveName = name
         return item
     }()
-    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "metrics", qos: .utility))
+    private lazy var timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "metrics", qos: .utility))
     private var readings = ["CPU", "GPU", "RAM", "SSD"].map { Reading($0) }
     private var rates = NetworkRates()
     private var gpuValues = GPUValues()
@@ -59,6 +60,31 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
     private var clickMonitors: [Any] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Ask before creating the status item or starting any sampling.
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: "menuBarSetupCompleted") {
+            let alert = NSAlert()
+            alert.messageText = "Show SiliconPulse in the menu bar?"
+            alert.informativeText = "SiliconPulse shows CPU, GPU, memory, storage and network activity in the menu bar. Click the readings for details or right-click to quit."
+            if #available(macOS 26, *) {
+                alert.informativeText += "\n\nIf the readings don’t appear, turn on SiliconPulse in System Settings → Menu Bar → Allow in the Menu Bar."
+            }
+            let login = NSButton(checkboxWithTitle: "Start at Login", target: nil, action: nil)
+            login.sizeToFit()
+            login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+            alert.accessoryView = login
+            alert.addButton(withTitle: "Show in Menu Bar")
+            alert.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
+            NSApp.activate()
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                NSApp.terminate(nil)
+                return
+            }
+            defaults.set(true, forKey: "menuBarSetupCompleted")
+            if (login.state == .on) != (SMAppService.mainApp.status == .enabled) {
+                setLoginEnabled(login.state == .on)
+            }
+        }
         status.button?.target = self
         status.button?.action = #selector(toggle)
         status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -127,11 +153,88 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         status.button?.setAccessibilityLabel(readings.map { "\($0.name) \($0.value)" }.joined(separator: ", ") + ", Upload " + rates.upload + ", Download " + rates.download)
     }
 
+    @objc private func toggleLogin() {
+        setLoginEnabled(SMAppService.mainApp.status != .enabled)
+    }
+
+    private func setLoginEnabled(_ enabled: Bool) {
+        let service = SMAppService.mainApp
+        let alert = NSAlert()
+        do {
+            if enabled {
+                if service.status != .requiresApproval { try service.register() }
+                guard service.status == .requiresApproval else { return }
+                alert.messageText = "Allow SiliconPulse to start at login"
+                alert.informativeText = "Enable SiliconPulse in Login Items in System Settings."
+            } else {
+                try service.unregister()
+                return
+            }
+        } catch {
+            alert.messageText = "Couldn’t change Start at Login"
+            alert.informativeText = error.localizedDescription
+        }
+        alert.addButton(withTitle: "Open Login Items")
+        alert.addButton(withTitle: "Close")
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn {
+            SMAppService.openSystemSettingsLoginItems()
+        }
+    }
+
+    @objc private func uninstall() {
+        let app = Bundle.main.bundleURL
+        let applications = FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
+        let installed = applications.contains { $0.standardizedFileURL.path == app.deletingLastPathComponent().standardizedFileURL.path }
+        let alert = NSAlert()
+        alert.messageText = installed ? "Uninstall SiliconPulse?" : "Reset SiliconPulse and quit?"
+        alert.informativeText = "This turns off Start at Login and clears your setup choices. macOS may keep its Menu Bar settings entry."
+        if installed {
+            alert.informativeText += "\n\nThis copy will move to the Trash:\n" + app.path
+        }
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: installed ? "Uninstall" : "Reset and Quit").hasDestructiveAction = true
+        NSApp.activate()
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        let service = SMAppService.mainApp
+        if service.status == .enabled || service.status == .requiresApproval {
+            do {
+                try service.unregister()
+            } catch {
+                let failure = NSAlert(error: error)
+                failure.messageText = "Couldn’t remove the login item. SiliconPulse is still installed."
+                failure.runModal()
+                return
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "menuBarSetupCompleted")
+        NSStatusBar.system.removeStatusItem(status)
+        if installed {
+            do {
+                try FileManager.default.trashItem(at: app, resultingItemURL: nil)
+            } catch {
+                let failure = NSAlert()
+                failure.messageText = "Move SiliconPulse to the Trash in Finder"
+                failure.informativeText = "Setup was reset and Start at Login is off. macOS couldn’t move the app to the Trash. " + error.localizedDescription
+                failure.addButton(withTitle: "Show in Finder and Quit")
+                failure.runModal()
+                NSWorkspace.shared.activateFileViewerSelecting([app])
+            }
+        }
+        NSApp.terminate(nil)
+    }
+
     @objc private func toggle() {
         guard let button = status.button else { return }
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
             panel?.close()
             let menu = NSMenu()
+            let login = menu.addItem(withTitle: "Start at Login", action: #selector(toggleLogin), keyEquivalent: "")
+            login.target = self
+            login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Uninstall SiliconPulse…", action: #selector(uninstall), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Quit SiliconPulse", action: #selector(NSApplication.terminate(_:)),
                          keyEquivalent: "q").target = NSApp
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
