@@ -24,6 +24,7 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position " + name: 320.0])
         let item = NSStatusBar.system.statusItem(withLength: Layout.width + 12)
         item.autosaveName = name
+        item.isVisible = true
         return item
     }()
     private lazy var timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "metrics", qos: .utility))
@@ -89,6 +90,9 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         status.button?.action = #selector(toggle)
         status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         drawStatus()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.checkMenuBarSpace()
+        }
         let sampler = Sampler()
         timer.setEventHandler { [weak self] in
             let values = sampler.sample()
@@ -127,30 +131,48 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         }
     }
 
+    private var compact = false
+
+    private func checkMenuBarSpace() {
+        guard let window = status.button?.window, let screen = window.screen ?? NSScreen.main else { return }
+        let available = screen.auxiliaryTopRightArea ?? screen.frame
+        guard window.frame.minX < available.minX || window.frame.maxX > available.maxX ||
+              !window.occlusionState.contains(.visible) else { return }
+
+        // Keep the overview accessible when the full readings cannot fit.
+        compact = true
+        status.button?.title = ""
+        status.length = NSStatusItem.squareLength
+        drawStatus()
+    }
+
     private func drawStatus() {
-        let image = NSImage(size: NSSize(width: Layout.width, height: 22))
-        image.lockFocus()
-        for (index, reading) in readings.enumerated() {
-            let center = (CGFloat(index) + 0.5) * Layout.column
-            func line(_ text: String, size: CGFloat, y: CGFloat) {
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold),
-                    .foregroundColor: NSColor.black
-                ]
-                let width = text.size(withAttributes: attributes).width
-                text.draw(at: NSPoint(x: round(center - width / 2), y: y), withAttributes: attributes)
-            }
-            line(reading.value, size: 9.5, y: 10)
-            line(reading.name, size: 8, y: 0)
+        if compact {
+            status.button?.setAccessibilityLabel("SiliconPulse overview")
+            status.button?.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "SiliconPulse")
+            status.button?.toolTip = readings.map { "\($0.name) \($0.value)" }.joined(separator: " · ")
+            return
         }
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
-        let style: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        ("↑ " + rates.upload).draw(at: NSPoint(x: Layout.networkX, y: 10), withAttributes: style)
-        ("↓ " + rates.download).draw(at: NSPoint(x: Layout.networkX, y: 0), withAttributes: style)
-        image.unlockFocus()
-        image.isTemplate = true
-        status.button?.image = image
-        status.button?.setAccessibilityLabel(readings.map { "\($0.name) \($0.value)" }.joined(separator: ", ") + ", Upload " + rates.upload + ", Download " + rates.download)
+        guard let button = status.button else { return }
+        button.cell?.wraps = true
+        button.cell?.usesSingleLineMode = false
+        let style = NSMutableParagraphStyle()
+        style.alignment = .left
+        style.lineBreakMode = .byClipping
+        style.minimumLineHeight = 11
+        style.maximumLineHeight = 11
+        style.tabStops = (0..<4).map {
+            NSTextTab(textAlignment: .center, location: (CGFloat($0) + 0.5) * Layout.column)
+        } + [NSTextTab(textAlignment: .left, location: Layout.networkX), NSTextTab(textAlignment: .left, location: Layout.width)]
+        func row(_ columns: [String], _ network: String, size: CGFloat, newline: Bool = false) -> NSAttributedString {
+            NSAttributedString(string: "\t" + columns.joined(separator: "\t") + "\t" + network + "\t" + (newline ? "\n" : ""),
+                               attributes: [.paragraphStyle: style, .baselineOffset: -4,
+                                            .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)])
+        }
+        let title = NSMutableAttributedString(attributedString: row(readings.map(\.value), "↑ " + rates.upload, size: 9.5, newline: true))
+        title.append(row(readings.map(\.name), "↓ " + rates.download, size: 9))
+        button.attributedTitle = title
+        button.setAccessibilityLabel(readings.map { "\($0.name) \($0.value)" }.joined(separator: ", ") + ", Upload " + rates.upload + ", Download " + rates.download)
     }
 
     @objc private func toggleLogin() {
@@ -242,7 +264,7 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         }
         let point = button.convert(button.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
         let column = Int(floor((point.x - button.bounds.midX + Layout.width / 2) / Layout.column))
-        let target = NSApp.currentEvent?.type == .leftMouseUp ? min(2, max(0, column)) : 2
+        let target = !compact && NSApp.currentEvent?.type == .leftMouseUp ? min(2, max(0, column)) : 2
         if let panel {
             if target == selection { panel.performClose(nil); return }
             panel.close()

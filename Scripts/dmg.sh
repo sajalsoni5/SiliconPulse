@@ -47,5 +47,6 @@ if [ -n "${DEVELOPER_ID:-}" ]; then
     codesign --verify "$image"
 fi
 hdiutil verify "$image"
-mv -f "$image" .build/SiliconPulse.dmg
-echo "Created .build/SiliconPulse.dmg"
+mkdir -p Downloads
+mv -f "$image" Downloads/SiliconPulse.dmg
+echo "Created Downloads/SiliconPulse.dmg"

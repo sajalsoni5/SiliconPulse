@@ -27,20 +27,20 @@ The Xcode host app keeps App Sandbox enabled and requests a temporary IOKit exce
 
 ## Disk image
 
-Run `Scripts/dmg.sh` to rebuild `.build/SiliconPulse.dmg` for Intel and Apple silicon on macOS 14+. Open the image, drag SiliconPulse into Applications, then launch it from Applications. The standalone monitor excludes the WidgetKit extension. Each build replaces the previous image. The default ad-hoc signature is for testing and Gatekeeper may block downloaded copies.
+Run `Scripts/dmg.sh` to rebuild `Downloads/SiliconPulse.dmg` for Intel and Apple silicon on macOS 14+. Open the image, drag SiliconPulse into Applications, then launch it from Applications. The standalone monitor excludes the WidgetKit extension. Each build replaces the previous image. The default ad-hoc signature is for testing and Gatekeeper may block downloaded copies.
 
 For distribution outside the App Store, install your Developer ID Application certificate with its private key. Use the exact identity from `security find-identity -v -p codesigning`. With Xcode selected, save notarization credentials once using `xcrun notarytool store-credentials SiliconPulse`. Replace the example identity below.
 
 ```sh
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" Scripts/dmg.sh &&
-xcrun notarytool submit .build/SiliconPulse.dmg --keychain-profile SiliconPulse --wait
+xcrun notarytool submit Downloads/SiliconPulse.dmg --keychain-profile SiliconPulse --wait
 ```
 
 After Apple returns Accepted, attach and validate the ticket before sharing the image.
 
 ```sh
-xcrun stapler staple .build/SiliconPulse.dmg &&
-xcrun stapler validate .build/SiliconPulse.dmg
+xcrun stapler staple Downloads/SiliconPulse.dmg &&
+xcrun stapler validate Downloads/SiliconPulse.dmg
 ```
 
 ## Start at Login
