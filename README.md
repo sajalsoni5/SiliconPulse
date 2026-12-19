@@ -2,6 +2,14 @@
 
 A macOS 14+ menu-bar monitor. Click CPU for individual logical cores, GPU for device and processing stage utilization, or RAM or SSD for the overview. Switch views using the segmented control. The app has no Dock icon or main window.
 
+## Screenshots
+
+[![SiliconPulse showing CPU, GPU, RAM, and SSD usage in the macOS menu bar](Shared/menubar.png)](Shared/menubar.png)
+
+| Overview | CPU | GPU |
+| :---: | :---: | :---: |
+| [![System usage overview](Shared/overview.png)](Shared/overview.png) | [![CPU usage by logical core](Shared/cpu.png)](Shared/cpu.png) | [![GPU usage by processing stage](Shared/gpu.png)](Shared/gpu.png) |
+
 ## Install without Xcode
 
 [Download SiliconPulse.dmg](Downloads/SiliconPulse.dmg?raw=true) from the project's [Downloads folder](Downloads/). You can install the app without building or running the project.
