@@ -1,0 +1,285 @@
+import SwiftUI
+import AppKit
+
+@main
+@MainActor
+final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    static func main() {
+        let delegate = SiliconPulseApp()
+        let app = NSApplication.shared
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    private enum Layout {
+        static let column: CGFloat = 30
+        static let networkX = column * 4 + 2
+        static let width = networkX + 58
+    }
+
+    private lazy var status: NSStatusItem = {
+        // Give AppKit a starting position, leaving saved user placement intact.
+        let name = "PerformanceMonitor"
+        UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position " + name: 320.0])
+        let item = NSStatusBar.system.statusItem(withLength: Layout.width + 12)
+        item.autosaveName = name
+        return item
+    }()
+    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "metrics", qos: .utility))
+    private var readings = ["CPU", "GPU", "RAM", "SSD"].map { Reading($0) }
+    private var rates = NetworkRates()
+    private var gpuValues = GPUValues()
+    private var gpuTask: Task<Void, Never>?
+    private var selection = 2
+
+    private func refreshGPUTracking() {
+        gpuTask?.cancel()
+        gpuTask = nil
+        gpuValues = GPUValues()
+        guard selection == 1, panel != nil else { return }
+        gpuTask = Task.detached(priority: .utility) { [weak self] in
+            let telemetry = GPUTelemetry()
+            _ = telemetry.sample()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(200)) }
+                catch { return }
+                let values = telemetry.sample()
+                await self?.displayGPU(values)
+            }
+        }
+    }
+
+    private func displayGPU(_ values: GPUValues) {
+        guard !Task.isCancelled, selection == 1, gpuValues != values,
+              let controller = panel?.contentViewController as? NSHostingController<Details> else { return }
+        gpuValues = values
+        controller.rootView = details()
+    }
+    private var panel: NSPopover?
+    private var clickMonitors: [Any] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        status.button?.target = self
+        status.button?.action = #selector(toggle)
+        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        drawStatus()
+        let sampler = Sampler()
+        timer.setEventHandler { [weak self] in
+            let values = sampler.sample()
+            let network = sampler.network.sample()
+            DispatchQueue.main.async { self?.update(values, network) }
+        }
+        timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
+        timer.resume()
+    }
+
+    private func update(_ values: [Reading], _ network: NetworkRates) {
+        let oldReadings = readings
+        let networkChanged = rates != network
+        let percentChanged = !readings.elementsEqual(values) { $0.percent == $1.percent }
+        rates = network
+        readings = values
+        if networkChanged || percentChanged { drawStatus() }
+
+        guard let controller = panel?.contentViewController as? NSHostingController<Details> else { return }
+        // Only the device tabs show per-core or processing stage readings.
+        if selection == 2 {
+            if !networkChanged && !percentChanged &&
+                oldReadings.elementsEqual(values, by: { $0.detail == $1.detail }) { return }
+        } else if oldReadings[selection] == values[selection] {
+            return
+        }
+        controller.rootView = details()
+    }
+
+    private func details() -> Details {
+        Details(gpu: gpuValues, values: readings, rates: rates, selection: selection) { [weak self] tab in
+            guard let self, let controller = self.panel?.contentViewController as? NSHostingController<Details> else { return }
+            self.selection = tab
+            self.refreshGPUTracking()
+            controller.rootView = self.details()
+        }
+    }
+
+    private func drawStatus() {
+        let image = NSImage(size: NSSize(width: Layout.width, height: 22))
+        image.lockFocus()
+        for (index, reading) in readings.enumerated() {
+            let center = (CGFloat(index) + 0.5) * Layout.column
+            func line(_ text: String, size: CGFloat, y: CGFloat) {
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold),
+                    .foregroundColor: NSColor.black
+                ]
+                let width = text.size(withAttributes: attributes).width
+                text.draw(at: NSPoint(x: round(center - width / 2), y: y), withAttributes: attributes)
+            }
+            line(reading.value, size: 9.5, y: 10)
+            line(reading.name, size: 8, y: 0)
+        }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+        let style: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+        ("↑ " + rates.upload).draw(at: NSPoint(x: Layout.networkX, y: 10), withAttributes: style)
+        ("↓ " + rates.download).draw(at: NSPoint(x: Layout.networkX, y: 0), withAttributes: style)
+        image.unlockFocus()
+        image.isTemplate = true
+        status.button?.image = image
+        status.button?.setAccessibilityLabel(readings.map { "\($0.name) \($0.value)" }.joined(separator: ", ") + ", Upload " + rates.upload + ", Download " + rates.download)
+    }
+
+    @objc private func toggle() {
+        guard let button = status.button else { return }
+        if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
+            panel?.close()
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Quit SiliconPulse", action: #selector(NSApplication.terminate(_:)),
+                         keyEquivalent: "q").target = NSApp
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
+            return
+        }
+        let point = button.convert(button.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        let column = Int(floor((point.x - button.bounds.midX + Layout.width / 2) / Layout.column))
+        let target = NSApp.currentEvent?.type == .leftMouseUp ? min(2, max(0, column)) : 2
+        if let panel {
+            if target == selection { panel.performClose(nil); return }
+            panel.close()
+        }
+        selection = target
+        gpuValues = GPUValues()
+        let popup = NSPopover()
+        popup.behavior = .transient
+        popup.animates = false
+        popup.delegate = self
+        let controller = NSHostingController(rootView: details())
+        popup.contentViewController = controller
+        popup.contentSize = controller.view.fittingSize
+        panel = popup
+        popup.show(relativeTo: button.bounds.insetBy(dx: 0, dy: -4), of: button, preferredEdge: .minY)
+        guard popup.isShown else { panel = nil; return }
+        refreshGPUTracking()
+        removeClickMonitors()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak popup] _ in
+            popup?.close()
+        }) {
+            clickMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak popup, weak button] event in
+            if event.window !== popup?.contentViewController?.view.window && event.window !== button?.window {
+                popup?.close()
+            }
+            return event
+        }) {
+            clickMonitors.append(local)
+        }
+    }
+
+    private func removeClickMonitors() {
+        clickMonitors.forEach { NSEvent.removeMonitor($0) }
+        clickMonitors.removeAll()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard notification.object as? NSPopover === panel else { return }
+        removeClickMonitors()
+        panel = nil
+        refreshGPUTracking()
+    }
+}
+
+private struct Details: View {
+    let gpu: GPUValues
+    let values: [Reading]
+    let rates: NetworkRates
+    let selection: Int
+    let select: (Int) -> Void
+    private let colors: [Color] = [.blue, .purple, .teal, .orange]
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Picker("View", selection: Binding(get: { selection }, set: select)) {
+                Text("CPU").tag(0)
+                Text("GPU").tag(1)
+                Text("Overview").tag(2)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            if selection == 2 {
+                ForEach(values.indices, id: \.self) { i in
+                    meter(values[i], color: colors[i])
+                }
+                Divider()
+                HStack {
+                    Label("Download", systemImage: "arrow.down").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(rates.download).monospacedDigit()
+                }
+                HStack {
+                    Label("Upload", systemImage: "arrow.up").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(rates.upload).monospacedDigit()
+                }
+            } else {
+                let device = values[selection]
+                meter(device, color: colors[selection])
+                Divider()
+                if selection == 0 {
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(device.parts, id: \.name) { core in
+                                HStack {
+                                    Text(core.name).frame(width: 56, alignment: .leading)
+                                    ProgressView(value: Double(core.percent ?? 0), total: 100)
+                                    Text(core.value).monospacedDigit().frame(width: 42, alignment: .trailing)
+                                }
+                                .frame(height: 18)
+                            }
+                        }
+                    }
+                    .frame(height: CGFloat(min(15, device.parts.count)) * 26)
+                } else {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Avg. power", systemImage: "bolt.fill")
+                            Text(gpu.power).font(.title3.bold()).monospacedDigit()
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Label("Avg. active clock", systemImage: "speedometer")
+                            Text(gpu.clock).font(.title3.bold()).monospacedDigit()
+                        }
+                    }
+                    Divider()
+                    ForEach(device.parts, id: \.name) { stage in
+                        meter(stage, color: .purple)
+                    }
+                    Text("This GPU reports utilization by processing stage. Individual core usage is unavailable.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Divider()
+            HStack {
+                Label("SiliconPulse", systemImage: "gauge.with.dots.needle.50percent")
+                    .font(.headline)
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+                    .keyboardShortcut("q", modifiers: .command)
+            }
+        }
+        .padding(16)
+        .frame(width: 332)
+    }
+
+    private func meter(_ reading: Reading, color: Color) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(reading.name).bold()
+                Text(reading.detail).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(reading.value).monospacedDigit().bold()
+            }
+            ProgressView(value: Double(reading.percent ?? 0), total: 100).tint(color)
+        }
+    }
+}
