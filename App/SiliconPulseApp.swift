@@ -109,6 +109,7 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         rates = network
         readings = values
         if networkChanged || percentChanged { drawStatus() }
+        checkMenuBarSpace()
 
         guard let controller = panel?.contentViewController as? NSHostingController<Details> else { return }
         // Only the device tabs show per-core or processing stage readings.
@@ -131,27 +132,42 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
     }
 
     private var compact = false
+    private var readingsWidth = Layout.networkX
+    private var consecutiveOverflows = 0
 
     private func checkMenuBarSpace() {
-        guard let window = status.button?.window, let screen = window.screen ?? NSScreen.main else { return }
+        // A hidden item doesn't tell us whether the readings fit.
+        guard let window = status.button?.window, let screen = window.screen,
+              window.occlusionState.contains(.visible), !window.frame.isEmpty else {
+            consecutiveOverflows = 0
+            return
+        }
         let available = screen.auxiliaryTopRightArea ?? screen.frame
-        guard window.frame.minX < available.minX || window.frame.maxX > available.maxX ||
-              !window.occlusionState.contains(.visible) else { return }
-
-        // Keep the overview accessible when the full readings cannot fit.
-        compact = true
-        status.button?.title = ""
-        status.length = NSStatusItem.squareLength
+        let frame = window.frame
+        if compact {
+            // Menu bar items expand to the left. Preserve the window's padding.
+            let extraWidth = max(0, readingsWidth - NSStatusBar.system.thickness)
+            guard frame.minX - extraWidth >= available.minX,
+                  frame.maxX <= available.maxX else { return }
+            compact = false
+            status.button?.image = nil
+            status.button?.toolTip = nil
+        } else {
+            guard frame.minX < available.minX || frame.maxX > available.maxX else {
+                consecutiveOverflows = 0
+                return
+            }
+            consecutiveOverflows += 1
+            guard consecutiveOverflows >= 2 else { return }
+            consecutiveOverflows = 0
+            compact = true
+            status.button?.title = ""
+            status.length = NSStatusItem.squareLength
+        }
         drawStatus()
     }
 
     private func drawStatus() {
-        if compact {
-            status.button?.setAccessibilityLabel("SiliconPulse overview")
-            status.button?.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "SiliconPulse")
-            status.button?.toolTip = readings.map { "\($0.name) \($0.value)" }.joined(separator: " · ")
-            return
-        }
         guard let button = status.button else { return }
         button.cell?.wraps = true
         button.cell?.usesSingleLineMode = false
@@ -173,8 +189,14 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         }
         let title = NSMutableAttributedString(attributedString: row(readings.map(\.value), "↑ " + rates.upload, size: 9.5, newline: true))
         title.append(row(readings.map(\.name), "↓ " + rates.download, size: 9))
-        let width = Layout.networkX + ceil(networkWidth)
-        if status.length != width { status.length = width }
+        readingsWidth = Layout.networkX + ceil(networkWidth)
+        if compact {
+            button.setAccessibilityLabel("SiliconPulse overview")
+            button.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "SiliconPulse")
+            button.toolTip = readings.map { "\($0.name) \($0.value)" }.joined(separator: " · ")
+            return
+        }
+        if status.length != readingsWidth { status.length = readingsWidth }
         button.attributedTitle = title
         button.setAccessibilityLabel(readings.map { "\($0.name) \($0.value)" }.joined(separator: ", ") + ", Upload " + rates.upload + ", Download " + rates.download)
     }
