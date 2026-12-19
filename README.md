@@ -2,6 +2,12 @@
 
 A macOS 14+ menu-bar monitor. Click CPU for individual logical cores, GPU for device and processing stage utilization, or RAM or SSD for the overview. Switch views using the segmented control. The app has no Dock icon or main window.
 
+## Install without Xcode
+
+[Download SiliconPulse.dmg](Downloads/SiliconPulse.dmg?raw=true) from the project's [Downloads folder](Downloads/). You can install the app without building or running the project.
+
+Open the DMG, drag SiliconPulse into Applications, then launch it from Applications. This version includes the menu bar monitor only. For the desktop widget, follow the [Xcode instructions](#xcode).
+
 ## Local build
 
 Run `Scripts/build.sh` then `open .build/SiliconPulse.app`. Quit an existing copy first. This builds an optimized, ad-hoc signed standalone monitor with Swift command line tools. It omits the desktop extension and App Sandbox.
