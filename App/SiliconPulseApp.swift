@@ -15,14 +15,13 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
     private enum Layout {
         static let column: CGFloat = 30
         static let networkX = column * 4 + 2
-        static let width = networkX + 58
     }
 
     private lazy var status: NSStatusItem = {
         // Give AppKit a starting position, leaving saved user placement intact.
         let name = "SiliconPulse"
         UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position " + name: 320.0])
-        let item = NSStatusBar.system.statusItem(withLength: Layout.width + 12)
+        let item = NSStatusBar.system.statusItem(withLength: Layout.networkX)
         item.autosaveName = name
         item.isVisible = true
         return item
@@ -163,14 +162,19 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
         style.maximumLineHeight = 11
         style.tabStops = (0..<4).map {
             NSTextTab(textAlignment: .center, location: (CGFloat($0) + 0.5) * Layout.column)
-        } + [NSTextTab(textAlignment: .left, location: Layout.networkX), NSTextTab(textAlignment: .left, location: Layout.width)]
+        } + [NSTextTab(textAlignment: .left, location: Layout.networkX)]
+        var networkWidth: CGFloat = 0
         func row(_ columns: [String], _ network: String, size: CGFloat, newline: Bool = false) -> NSAttributedString {
-            NSAttributedString(string: "\t" + columns.joined(separator: "\t") + "\t" + network + "\t" + (newline ? "\n" : ""),
+            let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+            networkWidth = max(networkWidth, (network as NSString).size(withAttributes: [.font: font]).width)
+            return NSAttributedString(string: "\t" + columns.joined(separator: "\t") + "\t" + network + (newline ? "\n" : ""),
                                attributes: [.paragraphStyle: style, .baselineOffset: -4,
-                                            .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)])
+                                            .font: font])
         }
         let title = NSMutableAttributedString(attributedString: row(readings.map(\.value), "↑ " + rates.upload, size: 9.5, newline: true))
         title.append(row(readings.map(\.name), "↓ " + rates.download, size: 9))
+        let width = Layout.networkX + ceil(networkWidth)
+        if status.length != width { status.length = width }
         button.attributedTitle = title
         button.setAccessibilityLabel(readings.map { "\($0.name) \($0.value)" }.joined(separator: ", ") + ", Upload " + rates.upload + ", Download " + rates.download)
     }
@@ -263,7 +267,7 @@ final class SiliconPulseApp: NSObject, NSApplicationDelegate, NSPopoverDelegate 
             return
         }
         let point = button.convert(button.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
-        let column = Int(floor((point.x - button.bounds.midX + Layout.width / 2) / Layout.column))
+        let column = Int(floor((point.x - button.bounds.midX + status.length / 2) / Layout.column))
         let target = !compact && NSApp.currentEvent?.type == .leftMouseUp ? min(2, max(0, column)) : 2
         if let panel {
             if target == selection { panel.performClose(nil); return }
